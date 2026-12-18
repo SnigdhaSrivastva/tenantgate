@@ -72,7 +72,7 @@ func main() {
 }
 
 func verify(path string) error {
-	f, err := os.Open(filepath.Clean(path)) // #nosec G304 -- operator-supplied CLI argument
+	f, err := os.Open(filepath.Clean(path)) // #nosec G304 G703 -- the operator chooses which audit file to verify; reading it is the purpose of this command
 	if err != nil {
 		return err
 	}
