@@ -1,0 +1,12 @@
+# Keep gitleaks' default rules; allowlist only the documented, non-functional
+# demo keys (sk-acme-demo / sk-globex-demo) and shell-variable placeholders.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public demo keys used in README and scripts/demo.sh"
+regexTarget = "match"
+regexes = [
+  '''sk-(acme|globex)-demo''',
+  '''Bearer \$\{?[A-Za-z0-9_]+''',
+]
