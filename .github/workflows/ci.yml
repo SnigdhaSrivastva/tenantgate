@@ -1,0 +1,90 @@
+# Every control below maps to evidence an auditor can pull from the Actions log.
+# See docs/SOC2-CONTROLS.md for the mapping.
+name: ci
+on:
+  push: { branches: [main], tags: ["v*"] }
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.23" }
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - name: test (race detector) with coverage gate
+        run: |
+          go test -race -coverprofile=coverage.out ./internal/...
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {print int($3)}')
+          echo "coverage: ${total}%"; test "$total" -ge 70
+      - uses: actions/upload-artifact@v4
+        with: { name: coverage, path: coverage.out }
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.23" }
+      - name: govulncheck (known CVEs in code paths)
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: gosec (static security analysis)
+        run: go run github.com/securego/gosec/v2/cmd/gosec@latest -exclude-generated ./...
+      - name: secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/tenantgate
+      - name: render every install profile and validate against the k8s schema
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          for v in values.yaml values-vpc.yaml values-airgapped.yaml; do
+            helm template t deploy/helm/tenantgate -f deploy/helm/tenantgate/$v \
+              | ./kubeconform -strict -ignore-missing-schemas -summary
+          done
+
+  image:
+    needs: [test, security, helm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write          # keyless cosign signing via GitHub OIDC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: gateway
+          load: true
+          tags: tenantgate:ci
+          build-args: VERSION=${{ github.sha }}
+      - name: trivy (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with: { image-ref: tenantgate:ci, severity: "HIGH,CRITICAL", exit-code: "1", ignore-unfixed: true }
+      - name: SBOM
+        uses: anchore/sbom-action@v0
+        with: { image: tenantgate:ci, format: spdx-json, output-file: sbom.spdx.json }
+      - if: github.event_name == 'push'
+        name: push, sign and attest
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"   # registry names must be lowercase
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag tenantgate:ci "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:${{ github.sha }}"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.sha }}")
+          curl -sSL -o cosign https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64 && chmod +x cosign
+          ./cosign sign --yes "$DIGEST"
+          ./cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$DIGEST"

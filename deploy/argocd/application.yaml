@@ -1,0 +1,26 @@
+# GitOps: Argo CD keeps each environment in sync with this repo. One Application
+# per install target; customer-controlled sites run their own Argo CD pointed at
+# a mirrored copy of the repo, so the same flow works without inbound access.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tenantgate-staging
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/SnigdhaSrivastva/tenantgate.git
+    targetRevision: main
+    path: deploy/helm/tenantgate
+    helm:
+      valueFiles: [values-vpc.yaml]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tenantgate
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 3m }

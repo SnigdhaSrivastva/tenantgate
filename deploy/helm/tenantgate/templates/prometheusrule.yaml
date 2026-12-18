@@ -1,0 +1,9 @@
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "tenantgate.fullname" . }}
+  labels: {{- include "tenantgate.labels" . | nindent 4 }}
+spec:
+{{ .Files.Get "files/alerts.yml" | indent 2 }}
+{{- end }}

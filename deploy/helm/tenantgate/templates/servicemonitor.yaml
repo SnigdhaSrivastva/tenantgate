@@ -1,0 +1,14 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "tenantgate.fullname" . }}
+  labels: {{- include "tenantgate.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "tenantgate.selector" . | nindent 6 }}
+      tenantgate.io/endpoint: admin
+  endpoints:
+    - { port: admin, path: /metrics, interval: 15s }
+{{- end }}

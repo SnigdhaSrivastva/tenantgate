@@ -1,0 +1,11 @@
+# Example: sovereign / disconnected install. Images come from the site's own
+# registry (loaded from the offline bundle) and egress is private-only.
+profile: airgapped
+image:
+  repository: registry.customer.internal/tenantgate/tenantgate
+  digest: ""   # set to the digest printed by scripts/airgap-bundle.sh
+existingConfigSecret: tenantgate-config
+auditLog:
+  storageClass: encrypted-gp3
+serviceMonitor: { enabled: true }
+prometheusRule: { enabled: true }

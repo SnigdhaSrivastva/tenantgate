@@ -1,0 +1,94 @@
+# StatefulSet (not Deployment) so each replica keeps its own hash-chained audit
+# log on a persistent volume across restarts and reschedules.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "tenantgate.fullname" . }}
+  labels: {{- include "tenantgate.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "tenantgate.fullname" . }}
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- include "tenantgate.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tenantgate.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson .Values.config | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "tenantgate.fullname" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "tenantgate.selector" . | nindent 14 }}
+      containers:
+        - name: tenantgate
+          image: {{ include "tenantgate.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: admin, containerPort: 9090 }
+          env:
+            - { name: TENANTGATE_CONFIG, value: /etc/tenantgate/config.json }
+            - { name: TENANTGATE_AUDIT_LOG, value: /var/lib/tenantgate/audit.log }
+            - name: TENANTGATE_AIRGAPPED
+              value: {{ eq .Values.profile "airgapped" | quote }}
+            - name: TENANTGATE_EGRESS_ALLOW_CIDRS
+              value: {{ join "," .Values.egress.extraAllowedCIDRs | quote }}
+            {{- with .Values.otel.endpoint }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+          {{- with .Values.upstreamKeysSecret }}
+          envFrom:
+            - secretRef: { name: {{ . }} }
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/tenantgate, readOnly: true }
+            - { name: audit, mountPath: /var/lib/tenantgate }
+      volumes:
+        - name: config
+          secret: { secretName: {{ include "tenantgate.configSecret" . }} }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata: { name: audit }
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.auditLog.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources: { requests: { storage: {{ .Values.auditLog.size }} } }

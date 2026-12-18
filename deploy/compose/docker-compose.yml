@@ -1,0 +1,48 @@
+# Local "customer environment" in one command: make up
+#   Gateway API     http://localhost:8080   (keys: sk-acme-demo, sk-globex-demo)
+#   Metrics         http://localhost:9090/metrics
+#   Jaeger traces   http://localhost:16686
+#   Prometheus      http://localhost:9091
+# The gateway runs in AIR-GAPPED mode: it can only reach private addresses.
+name: tenantgate
+services:
+  gateway:
+    build: { context: ../.., target: gateway }
+    environment:
+      TENANTGATE_CONFIG: /etc/tenantgate/config.json
+      TENANTGATE_AUDIT_LOG: /var/lib/tenantgate/audit.log
+      TENANTGATE_AIRGAPPED: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ../config.example.json:/etc/tenantgate/config.json:ro
+      - audit:/var/lib/tenantgate
+    ports: ["8080:8080", "9090:9090"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [mock-primary, mock-standby, otel-collector]
+
+  mock-primary:      # flaky on purpose so you can watch failover + the circuit breaker
+    build: { context: ../.., target: mockllm }
+    environment: { MOCK_NAME: vllm-primary, MOCK_FAIL_RATE: "0.3" }
+  mock-standby:
+    build: { context: ../.., target: mockllm }
+    environment: { MOCK_NAME: vllm-standby }
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./otel-collector.yaml:/etc/otelcol/config.yaml:ro"]
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment: { COLLECTOR_OTLP_ENABLED: "true" }
+    ports: ["16686:16686"]
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9091:9090"]
+
+volumes:
+  audit: {}

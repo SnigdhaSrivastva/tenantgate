@@ -1,0 +1,26 @@
+# Fan the same chart out to many single-tenant / dedicated installs from a list.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: tenantgate-dedicated
+  namespace: argocd
+spec:
+  generators:
+    - list:
+        elements:
+          - { name: acme-dedicated, cluster: https://acme-eks.example.internal, values: values-vpc.yaml }
+          - { name: gov-sovereign, cluster: https://gov-k8s.example.internal, values: values-airgapped.yaml }
+  template:
+    metadata:
+      name: "tenantgate-{{name}}"
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/SnigdhaSrivastva/tenantgate.git
+        targetRevision: main
+        path: deploy/helm/tenantgate
+        helm: { valueFiles: ["{{values}}"] }
+      destination: { server: "{{cluster}}", namespace: tenantgate }
+      syncPolicy:
+        automated: { prune: true, selfHeal: true }
+        syncOptions: [CreateNamespace=true]

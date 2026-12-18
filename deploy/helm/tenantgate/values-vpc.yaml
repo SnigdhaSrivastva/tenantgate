@@ -1,0 +1,11 @@
+# Example: deployed into a customer's AWS account (see infra/pulumi). IRSA lets
+# the pod use AWS APIs without static credentials.
+profile: vpc
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/tenantgate
+otel:
+  endpoint: http://otel-collector.observability:4318
+autoscaling: { enabled: true }
+serviceMonitor: { enabled: true }
+prometheusRule: { enabled: true }

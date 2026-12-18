@@ -1,0 +1,59 @@
+image:
+  repository: ghcr.io/snigdhasrivastva/tenantgate
+  tag: ""               # defaults to .Chart.AppVersion
+  digest: ""            # pin by digest in regulated installs, e.g. sha256:...
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+# Install profile. "saas" = Turing-operated cluster, "vpc" = customer cloud
+# account, "airgapped" = sovereign / disconnected site (enforces private-only egress).
+profile: saas
+
+# Rendered into a Secret and mounted read-only. Tenant API keys appear only as SHA-256 hashes.
+config:
+  tenants: []
+  upstreams: []
+  pricing: {}
+# Or reference a Secret you manage (e.g. External Secrets / Sealed Secrets via GitOps).
+existingConfigSecret: ""
+
+# Upstream API keys, injected as env vars named by upstreams[].api_key_env.
+upstreamKeysSecret: ""
+
+egress:
+  extraAllowedCIDRs: []        # added to RFC1918 in airgapped mode (e.g. ["100.64.0.0/10"])
+  upstreamCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]   # NetworkPolicy egress targets
+
+otel:
+  endpoint: ""                 # e.g. http://otel-collector.observability:4318
+serviceMonitor:
+  enabled: false
+prometheusRule:
+  enabled: false
+
+serviceAccount:
+  create: true
+  annotations: {}              # e.g. eks.amazonaws.com/role-arn for IRSA
+
+auditLog:
+  storageClass: ""             # use a KMS-encrypted class in regulated installs
+  size: 5Gi
+
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { memory: 256Mi }
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

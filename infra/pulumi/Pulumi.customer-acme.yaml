@@ -1,0 +1,4 @@
+config:
+  aws:region: us-east-1
+  tenantgate-infra:cidr: 10.40.0.0/16
+  tenantgate-infra:customer: acme

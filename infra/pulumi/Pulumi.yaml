@@ -1,0 +1,3 @@
+name: tenantgate-infra
+runtime: nodejs
+description: Private-only AWS landing zone for a customer-account (VPC) install of tenantgate

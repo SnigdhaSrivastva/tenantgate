@@ -1,0 +1,38 @@
+# SLO: 99.5% of tenant requests succeed (excluding the tenant's own 4xx / quota rejections).
+# Multi-window burn-rate alerts per the Google SRE workbook.
+groups:
+  - name: tenantgate-slo
+    rules:
+      - record: tenantgate:error_ratio:rate5m
+        expr: |
+          sum(rate(tenantgate_requests_total{outcome="upstream_error"}[5m]))
+          / clamp_min(sum(rate(tenantgate_requests_total{outcome=~"ok|upstream_error"}[5m])), 1e-9)
+      - record: tenantgate:error_ratio:rate1h
+        expr: |
+          sum(rate(tenantgate_requests_total{outcome="upstream_error"}[1h]))
+          / clamp_min(sum(rate(tenantgate_requests_total{outcome=~"ok|upstream_error"}[1h])), 1e-9)
+      - alert: TenantgateErrorBudgetFastBurn
+        expr: tenantgate:error_ratio:rate5m > (14.4 * 0.005) and tenantgate:error_ratio:rate1h > (14.4 * 0.005)
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: Burning the 30-day error budget 14x too fast
+          runbook: docs/RUNBOOK.md#error-budget-burn
+      - alert: TenantgateUpstreamBreakerOpen
+        expr: max by (upstream) (tenantgate_upstream_breaker_open) == 1
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Upstream {{ $labels.upstream }} circuit breaker open for 5m"
+          runbook: docs/RUNBOOK.md#breaker-open
+      - alert: TenantgateBudgetNearlyExhausted
+        expr: tenantgate_budget_remaining_usd < 5
+        labels: { severity: info }
+        annotations:
+          summary: "Tenant {{ $labels.tenant }} has under $5 of monthly budget left"
+      - alert: TenantgateAuditWriteFailing
+        expr: increase(tenantgate_audit_write_errors_total[5m]) > 0
+        labels: { severity: page }
+        annotations:
+          summary: Audit records are failing to persist (compliance evidence at risk)
+          runbook: docs/RUNBOOK.md#audit-write-failing

@@ -1,0 +1,40 @@
+{
+  "tenants": [
+    {
+      "id": "acme",
+      "name": "Acme Bank (regulated, budget-capped)",
+      "key_sha256": ["953d0ab8229abd463060e52204c8cb44e32297002500258c1181e18379c54626"],
+      "allowed_models": ["llama-3.1-8b-instruct"],
+      "requests_per_minute": 60,
+      "monthly_budget_usd": 25
+    },
+    {
+      "id": "globex",
+      "name": "Globex Retail",
+      "key_sha256": ["6d206010417442c2e42a4f7152b74f8c830923856c0aa2514d0467ed6b0ec9b1"],
+      "allowed_models": ["*"],
+      "requests_per_minute": 600,
+      "monthly_budget_usd": 0
+    }
+  ],
+  "upstreams": [
+    {
+      "name": "vllm-primary",
+      "base_url": "http://mock-primary:8000",
+      "models": ["llama-3.1-8b-instruct"],
+      "priority": 1,
+      "timeout_ms": 30000
+    },
+    {
+      "name": "vllm-standby",
+      "base_url": "http://mock-standby:8000",
+      "models": ["llama-3.1-8b-instruct", "mixtral-8x7b"],
+      "priority": 2,
+      "timeout_ms": 30000
+    }
+  ],
+  "pricing": {
+    "llama-3.1-8b-instruct": { "input_per_1k": 0.0002, "output_per_1k": 0.0006 },
+    "mixtral-8x7b": { "input_per_1k": 0.0006, "output_per_1k": 0.0012 }
+  }
+}

@@ -1,0 +1,4 @@
+.git
+infra/pulumi/node_modules
+dist
+*.log

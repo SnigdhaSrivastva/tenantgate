@@ -1,0 +1,7 @@
+/dist/
+/bin/
+*.log
+audit.log
+coverage.out
+infra/pulumi/node_modules/
+infra/pulumi/bin/
