@@ -1,5 +1,6 @@
-# Default-deny, then allow only: inbound API + scrape, outbound DNS, upstream
-# model servers and the OTel collector. In the airgapped profile this mirrors the
+# Default-deny, then allow only: inbound API + scrape, outbound DNS, and the
+# private CIDRs that hold model servers, the Postgres ledger, object storage
+# and the OTel collector. In the airgapped profile this mirrors the
 # in-process egress guard at the network layer (defence in depth).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

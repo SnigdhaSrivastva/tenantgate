@@ -59,7 +59,7 @@ const endpointSg = new aws.ec2.SecurityGroup(`${name}-endpoints`, {
     tags,
 });
 // Everything EKS nodes need without internet access.
-for (const svc of ["ecr.api", "ecr.dkr", "sts", "logs", "ec2", "eks", "eks-auth", "elasticloadbalancing", "kms"]) {
+for (const svc of ["ecr.api", "ecr.dkr", "sts", "logs", "ec2", "eks", "eks-auth", "elasticloadbalancing", "kms", "secretsmanager"]) {
     new aws.ec2.VpcEndpoint(`${name}-vpce-${svc.replace(/\./g, "-")}`, {
         vpcId: vpc.id,
         serviceName: pulumi.interpolate`com.amazonaws.${region.name}.${svc}`,
@@ -127,6 +127,72 @@ new aws.eks.NodeGroup(`${name}-nodes`, {
     tags,
 });
 
+// ---------- Audit archive: S3 with Object Lock (compliance mode) ----------
+// Checkpoints written here cannot be altered or deleted for the retention
+// period, even by the account root user, which anchors the audit hash chain.
+const auditBucket = new aws.s3.BucketV2(`${name}-audit`, { objectLockEnabled: true, forceDestroy: false, tags });
+new aws.s3.BucketVersioningV2(`${name}-audit-versioning`, { bucket: auditBucket.id, versioningConfiguration: { status: "Enabled" } });
+new aws.s3.BucketObjectLockConfigurationV2(`${name}-audit-lock`, {
+    bucket: auditBucket.id,
+    rule: { defaultRetention: { mode: "COMPLIANCE", days: 365 } },
+});
+new aws.s3.BucketServerSideEncryptionConfigurationV2(`${name}-audit-sse`, {
+    bucket: auditBucket.id,
+    rules: [{ applyServerSideEncryptionByDefault: { sseAlgorithm: "aws:kms", kmsMasterKeyId: key.arn }, bucketKeyEnabled: true }],
+});
+new aws.s3.BucketPublicAccessBlock(`${name}-audit-pab`, {
+    bucket: auditBucket.id, blockPublicAcls: true, blockPublicPolicy: true, ignorePublicAcls: true, restrictPublicBuckets: true,
+});
+new aws.s3.BucketPolicy(`${name}-audit-tls-only`, {
+    bucket: auditBucket.id,
+    policy: pulumi.jsonStringify({
+        Version: "2012-10-17",
+        Statement: [{ Sid: "DenyInsecureTransport", Effect: "Deny", Principal: "*", Action: "s3:*",
+            Resource: [auditBucket.arn, pulumi.interpolate`${auditBucket.arn}/*`],
+            Condition: { Bool: { "aws:SecureTransport": "false" } } }],
+    }),
+});
+
+// ---------- Ledger: private, encrypted Postgres ----------
+const dbSg = new aws.ec2.SecurityGroup(`${name}-ledger-db`, {
+    vpcId: vpc.id,
+    description: "Postgres from inside the VPC only",
+    ingress: [{ protocol: "tcp", fromPort: 5432, toPort: 5432, cidrBlocks: [cidr] }],
+    tags,
+});
+const dbSubnets = new aws.rds.SubnetGroup(`${name}-ledger-subnets`, { subnetIds: subnets.map(s => s.id), tags });
+const dbParams = new aws.rds.ParameterGroup(`${name}-ledger-params`, {
+    family: "postgres16",
+    parameters: [
+        { name: "rds.force_ssl", value: "1" },                      // TLS required (sslmode=verify-full in the app)
+        { name: "password_encryption", value: "scram-sha-256" },
+    ],
+    tags,
+});
+const ledgerDb = new aws.rds.Instance(`${name}-ledger`, {
+    engine: "postgres",
+    engineVersion: "16",
+    instanceClass: "db.t4g.medium",
+    allocatedStorage: 20,
+    dbName: "tenantgate",
+    username: "tenantgate",
+    manageMasterUserPassword: true,                                  // password lives in Secrets Manager, rotated by AWS
+    masterUserSecretKmsKeyId: key.arn,
+    storageEncrypted: true,
+    kmsKeyId: key.arn,
+    dbSubnetGroupName: dbSubnets.name,
+    vpcSecurityGroupIds: [dbSg.id],
+    parameterGroupName: dbParams.name,
+    publiclyAccessible: false,
+    multiAz: true,
+    backupRetentionPeriod: 14,
+    deletionProtection: true,
+    iamDatabaseAuthenticationEnabled: true,
+    skipFinalSnapshot: false,
+    finalSnapshotIdentifier: `${name}-ledger-final`,
+    tags,
+});
+
 // ---------- IRSA: least-privilege identity for the gateway pod ----------
 const oidcIssuer = cluster.identities.apply(ids => ids[0].oidcs[0].issuer);
 const oidc = new aws.iam.OpenIdConnectProvider(`${name}-oidc`, {
@@ -146,10 +212,16 @@ const gatewayRole = new aws.iam.Role(`${name}-gateway-irsa`, {
     })),
     tags,
 });
-// The gateway itself needs only to decrypt its config if it is KMS-wrapped.
-new aws.iam.RolePolicy(`${name}-gateway-kms`, {
+// The gateway may only append audit objects (no read, no delete) and use the KMS key for them.
+new aws.iam.RolePolicy(`${name}-gateway-policy`, {
     role: gatewayRole.id,
-    policy: pulumi.jsonStringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: ["kms:Decrypt"], Resource: key.arn }] }),
+    policy: pulumi.jsonStringify({
+        Version: "2012-10-17",
+        Statement: [
+            { Sid: "AppendAuditObjects", Effect: "Allow", Action: ["s3:PutObject"], Resource: pulumi.interpolate`${auditBucket.arn}/audit/*` },
+            { Sid: "AuditKms", Effect: "Allow", Action: ["kms:GenerateDataKey", "kms:Decrypt"], Resource: key.arn },
+        ],
+    }),
 });
 
 export const vpcId = vpc.id;
@@ -157,3 +229,6 @@ export const clusterName = cluster.name;
 export const ecrRepository = repo.repositoryUrl;
 export const kmsKeyArn = key.arn;
 export const gatewayRoleArn = gatewayRole.arn; // -> values-vpc.yaml serviceAccount annotation
+export const auditBucketName = auditBucket.bucket; // -> values-vpc.yaml archive.bucket
+export const ledgerEndpoint = ledgerDb.endpoint;   // -> tenantgate-ledger Secret (sslmode=verify-full)
+export const ledgerPasswordSecretArn = ledgerDb.masterUserSecrets.apply(s => s?.[0]?.secretArn);

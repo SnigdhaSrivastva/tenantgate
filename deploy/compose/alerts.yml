@@ -30,6 +30,19 @@ groups:
         labels: { severity: info }
         annotations:
           summary: "Tenant {{ $labels.tenant }} has under $5 of monthly budget left"
+      - alert: TenantgateLedgerErrors
+        expr: sum(rate(tenantgate_ledger_errors_total[5m])) > 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: Budget ledger (Postgres) failing; capped tenants are receiving 503s
+          runbook: docs/RUNBOOK.md#ledger-errors
+      - alert: TenantgateArchiveFailing
+        expr: increase(tenantgate_archive_errors_total[30m]) > 2
+        labels: { severity: ticket }
+        annotations:
+          summary: Audit segments are not reaching object storage
+          runbook: docs/RUNBOOK.md#archive-failing
       - alert: TenantgateAuditWriteFailing
         expr: increase(tenantgate_audit_write_errors_total[5m]) > 0
         labels: { severity: page }

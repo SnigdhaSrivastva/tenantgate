@@ -51,12 +51,40 @@ spec:
               value: {{ eq .Values.profile "airgapped" | quote }}
             - name: TENANTGATE_EGRESS_ALLOW_CIDRS
               value: {{ join "," .Values.egress.extraAllowedCIDRs | quote }}
+            - name: TENANTGATE_REPLICA
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            {{- with .Values.ledger.urlSecret }}
+            - name: TENANTGATE_LEDGER_URL
+              valueFrom: { secretKeyRef: { name: {{ . }}, key: url } }
+            {{- end }}
+            - name: TENANTGATE_LEDGER_FAIL_OPEN
+              value: {{ .Values.ledger.failOpen | quote }}
+            {{- with .Values.archive }}
+            {{- if .bucket }}
+            - { name: TENANTGATE_ARCHIVE_BUCKET, value: {{ .bucket | quote }} }
+            - { name: TENANTGATE_ARCHIVE_PREFIX, value: {{ .prefix | quote }} }
+            - { name: TENANTGATE_ARCHIVE_INTERVAL, value: {{ .interval | quote }} }
+            - { name: TENANTGATE_ARCHIVE_PATH_STYLE, value: {{ .pathStyle | quote }} }
+            - { name: AWS_REGION, value: {{ .region | quote }} }
+            {{- with .endpoint }}
+            - { name: TENANTGATE_ARCHIVE_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            {{- with .stsEndpoint }}
+            - { name: AWS_STS_ENDPOINT, value: {{ . | quote }} }
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.otel.endpoint }}
             - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
             {{- end }}
-          {{- with .Values.upstreamKeysSecret }}
+          {{- if or .Values.upstreamKeysSecret .Values.archive.credentialsSecret }}
           envFrom:
+            {{- with .Values.upstreamKeysSecret }}
             - secretRef: { name: {{ . }} }
+            {{- end }}
+            {{- with .Values.archive.credentialsSecret }}
+            - secretRef: { name: {{ . }} }
+            {{- end }}
           {{- end }}
           readinessProbe:
             httpGet: { path: /readyz, port: admin }

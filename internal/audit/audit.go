@@ -164,3 +164,25 @@ func scan(r io.Reader, each func(Record)) (Result, error) {
 	}
 	return res, sc.Err()
 }
+
+// VerifyCheckpoint checks the chain and that record seq has exactly the hash
+// anchored externally (e.g. in object storage with Object Lock). A log that was
+// rewritten from scratch can be internally consistent yet fail this check.
+func VerifyCheckpoint(r io.Reader, seq uint64, hash string) (Result, error) {
+	found := false
+	res, err := scan(r, func(rec Record) {
+		if rec.Seq == seq {
+			found = rec.Hash == hash
+		}
+	})
+	if err != nil {
+		return res, err
+	}
+	if res.lastSeq < seq {
+		return res, fmt.Errorf("log ends at seq %d, before checkpoint seq %d (records missing)", res.lastSeq, seq)
+	}
+	if !found {
+		return res, fmt.Errorf("record %d does not match the anchored checkpoint hash: log was rewritten", seq)
+	}
+	return res, nil
+}

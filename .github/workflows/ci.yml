@@ -10,6 +10,15 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:                # real database for the pgwire + ledger integration tests
+        image: postgres:16
+        env: { POSTGRES_USER: tg, POSTGRES_PASSWORD: ci-only-pw, POSTGRES_DB: tenantgate }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tg" --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      TENANTGATE_TEST_PG: postgres://tg:ci-only-pw@localhost:5432/tenantgate?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

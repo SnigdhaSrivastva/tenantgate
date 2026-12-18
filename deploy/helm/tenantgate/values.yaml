@@ -26,6 +26,24 @@ egress:
   extraAllowedCIDRs: []        # added to RFC1918 in airgapped mode (e.g. ["100.64.0.0/10"])
   upstreamCIDRs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]   # NetworkPolicy egress targets
 
+# Shared Postgres ledger for exact cluster-wide budgets. Leave empty for the
+# per-replica in-memory ledger. The Secret must contain key "url":
+#   postgres://user:pass@host:5432/db?sslmode=verify-full
+ledger:
+  urlSecret: ""
+  failOpen: false           # false = capped tenants get 503 if the ledger is unreachable
+
+# Ship audit segments + checkpoints to S3-compatible storage (use Object Lock).
+archive:
+  bucket: ""
+  endpoint: ""              # empty = AWS S3 in .region; set for MinIO / on-prem
+  region: us-east-1
+  pathStyle: false
+  prefix: audit
+  interval: 5m
+  credentialsSecret: ""     # static keys (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY); omit on EKS to use IRSA
+  stsEndpoint: ""           # e.g. VPC endpoint URL for STS in private-only clusters
+
 otel:
   endpoint: ""                 # e.g. http://otel-collector.observability:4318
 serviceMonitor:

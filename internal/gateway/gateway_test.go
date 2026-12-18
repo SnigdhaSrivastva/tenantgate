@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -80,7 +82,7 @@ func newHarness(t *testing.T, budget float64, rpm int) *harness {
 		}),
 		Pricing: map[string]config.Price{"llama-3-8b": {InputPer1K: 0.002, OutputPer1K: 0.004}},
 		Rate:    limits.NewRateLimiter(),
-		Budget:  limits.NewBudget(),
+		Ledger:  limits.NewMemoryLedger(),
 		Audit:   al,
 		Client:  &http.Client{Transport: &http.Transport{DialContext: egress.Guard{}.DialContext}},
 		Getenv:  func(k string) string { return map[string]string{"PRIMARY_KEY": "upstream-secret"}[k] },
@@ -113,7 +115,7 @@ func TestHappyPathCostAuditAndKeyIsolation(t *testing.T) {
 		t.Fatalf("status=%d upstream=%s", resp.StatusCode, resp.Header.Get("X-Tenantgate-Upstream"))
 	}
 	// 1000 in * 0.002/1k + 500 out * 0.004/1k = 0.004
-	if got := h.gw.Budget.Spent("acme"); got != 0.004 {
+	if got := spent(h.gw, "acme"); got != 0.004 {
 		t.Fatalf("spend = %v, want 0.004", got)
 	}
 	if a := h.pAuth.Load(); a != "Bearer upstream-secret" {
@@ -202,7 +204,7 @@ func TestStreamingUsage(t *testing.T) {
 		t.Fatalf("stream relay broken: %d %q", r.StatusCode, body)
 	}
 	// 100 * 0.002/1k + 50 * 0.004/1k = 0.0004
-	if got := h.gw.Budget.Spent("acme"); got != 0.0004 {
+	if got := spent(h.gw, "acme"); got != 0.0004 {
 		t.Fatalf("streamed spend = %v, want 0.0004", got)
 	}
 }
@@ -213,5 +215,28 @@ func TestAirGapBlocksPublicUpstream(t *testing.T) {
 	h.gw.Client = &http.Client{Transport: &http.Transport{DialContext: egress.Guard{AirGapped: true}.DialContext}}
 	if r, _ := h.chat(t, "sk-acme", "llama-3-8b", false); r.StatusCode != 502 {
 		t.Fatalf("air-gapped gateway must refuse public upstream, got %d", r.StatusCode)
+	}
+}
+
+func spent(g *Gateway, tenant string) float64 {
+	v, _ := g.Ledger.Spent(context.Background(), tenant)
+	return v
+}
+
+type brokenLedger struct{ limits.MemoryLedger }
+
+func (brokenLedger) Exceeded(context.Context, string, float64) (bool, error) {
+	return false, errors.New("connection refused")
+}
+
+func TestLedgerOutageFailsClosedForCappedTenants(t *testing.T) {
+	h := newHarness(t, 5, 0) // acme is budget-capped, globex is not
+	h.gw.Ledger = &brokenLedger{*limits.NewMemoryLedger()}
+	if r, _ := h.chat(t, "sk-acme", "llama-3-8b", false); r.StatusCode != 503 {
+		t.Fatalf("capped tenant must fail closed when the ledger is down, got %d", r.StatusCode)
+	}
+	h.gw.LedgerFailOpen = true
+	if r, _ := h.chat(t, "sk-acme", "llama-3-8b", false); r.StatusCode != 200 {
+		t.Fatalf("fail-open must let the request through, got %d", r.StatusCode)
 	}
 }

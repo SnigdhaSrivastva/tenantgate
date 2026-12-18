@@ -17,5 +17,17 @@ Check the upstream's health directly from a pod in the namespace; if the upstrea
 2. Never edit `audit.log` by hand: the chain breaks and the pod will refuse to start. Rotate by moving the file aside (keep it for evidence) and restarting.
 3. Verify archives: `tenantgate audit verify <file>`.
 
+## ledger-errors
+**Signal:** `TenantgateLedgerErrors`. Budget-capped tenants are getting 503 `ledger_unavailable` (fail-closed); unlimited tenants are unaffected.
+1. Check Postgres reachability from a pod and RDS events (failover, storage full, connection limit).
+2. Writes during the outage are queued in memory and flushed automatically when Postgres returns. Anything beyond the 10,000-event queue is recovered from the audit log on the next pod restart (replay is idempotent).
+3. Only if the business accepts unmetered spend during the incident: set `ledger.failOpen=true` via Git (Argo CD will roll it out), and revert afterwards.
+
+## archive-failing
+**Signal:** `TenantgateArchiveFailing`. The local log is still being written; only off-pod anchoring is delayed.
+1. Look for `audit archive failed` in the logs: `403` points at IRSA or bucket policy, `SlowDown` means throttling, and `chain does not continue` means **the local log changed after it was archived**. Treat that last one as a security incident: preserve the volume and compare it against the archived segments.
+2. Archiving resumes from `audit.log.archive-state.json`; nothing is re-uploaded.
+3. Verify a pod's log against the newest anchored checkpoint: download `audit/<pod>/checkpoints/<seq>.json` and run `tenantgate audit verify audit.log -checkpoint <file>`.
+
 ## Rotating a tenant key
 Add the new hash to `key_sha256` alongside the old one, `kubectl rollout` or send `SIGHUP`, have the tenant switch, then remove the old hash.

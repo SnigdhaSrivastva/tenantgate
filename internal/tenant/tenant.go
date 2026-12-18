@@ -82,6 +82,13 @@ func (r *Registry) Get(id string) (*Tenant, bool) {
 	return nil, false
 }
 
+// All returns a snapshot of every tenant.
+func (r *Registry) All() []*Tenant {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]*Tenant(nil), r.tenants...)
+}
+
 // HashKey returns the hex SHA-256 of an API key, for writing into config.
 func HashKey(key string) string {
 	s := sha256.Sum256([]byte(key))

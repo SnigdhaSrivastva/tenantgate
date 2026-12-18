@@ -13,6 +13,16 @@ services:
       TENANTGATE_AUDIT_LOG: /var/lib/tenantgate/audit.log
       TENANTGATE_AIRGAPPED: "true"
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      # Shared ledger: exact budgets across replicas (demo creds; use a Secret in k8s)
+      TENANTGATE_LEDGER_URL: postgres://tg:s3cret-pw@postgres:5432/tenantgate?sslmode=disable
+      # Audit archive to S3-compatible storage with Object Lock
+      TENANTGATE_ARCHIVE_BUCKET: tg-audit
+      TENANTGATE_ARCHIVE_ENDPOINT: http://minio:9000
+      TENANTGATE_ARCHIVE_PATH_STYLE: "true"
+      TENANTGATE_ARCHIVE_INTERVAL: 30s
+      TENANTGATE_REPLICA: gateway-0
+      AWS_ACCESS_KEY_ID: tenantgate
+      AWS_SECRET_ACCESS_KEY: minio-demo-secret
     volumes:
       - ../config.example.json:/etc/tenantgate/config.json:ro
       - audit:/var/lib/tenantgate
@@ -20,7 +30,33 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    depends_on: [mock-primary, mock-standby, otel-collector]
+    depends_on:
+      mock-primary: { condition: service_started }
+      mock-standby: { condition: service_started }
+      otel-collector: { condition: service_started }
+      postgres: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: tg, POSTGRES_PASSWORD: s3cret-pw, POSTGRES_DB: tenantgate }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "tg"], interval: 2s, retries: 20 }
+    ports: ["5432:5432"]
+
+  minio:
+    image: minio/minio:RELEASE.2024-10-13T13-34-11Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment: { MINIO_ROOT_USER: tenantgate, MINIO_ROOT_PASSWORD: minio-demo-secret }
+    ports: ["9000:9000", "9001:9001"]
+  minio-init:        # bucket with Object Lock + 1-year compliance retention: checkpoints cannot be altered
+    image: minio/mc:RELEASE.2024-10-08T09-37-26Z
+    depends_on: [minio]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        until mc alias set local http://minio:9000 tenantgate minio-demo-secret; do sleep 1; done
+        mc mb --ignore-existing --with-lock local/tg-audit
+        mc retention set --default COMPLIANCE 365d local/tg-audit
 
   mock-primary:      # flaky on purpose so you can watch failover + the circuit breaker
     build: { context: ../.., target: mockllm }

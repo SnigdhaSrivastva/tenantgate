@@ -12,4 +12,7 @@ echo "== globex uses mixtral"; call sk-globex-demo mixtral-8x7b
 echo "== acme month-to-date spend"; curl -s "$GW/v1/usage" -H "Authorization: Bearer sk-acme-demo"; echo
 echo "== verify audit chain inside the container"
 docker compose -f deploy/compose/docker-compose.yml exec -T gateway /tenantgate audit verify /var/lib/tenantgate/audit.log
-echo "Traces: http://localhost:16686   Metrics: http://localhost:9091"
+echo "== shared ledger (Postgres)"
+docker compose -f deploy/compose/docker-compose.yml exec -T postgres psql -U tg -d tenantgate \
+  -c "select tenant, month, spent_usd from tenant_spend" -c "select replica, count(*) from usage_events group by 1"
+echo "Traces: http://localhost:16686   Metrics: http://localhost:9091   Archived audit: http://localhost:9001 (bucket tg-audit)"

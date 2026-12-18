@@ -9,4 +9,6 @@ regexTarget = "match"
 regexes = [
   '''sk-(acme|globex)-demo''',
   '''Bearer \$\{?[A-Za-z0-9_]+''',
+  '''ci-only-pw''',
+  '''s3cret-pw|minio-demo-secret''',
 ]

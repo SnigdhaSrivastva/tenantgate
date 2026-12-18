@@ -7,5 +7,10 @@ serviceAccount:
 otel:
   endpoint: http://otel-collector.observability:4318
 autoscaling: { enabled: true }
+ledger:
+  urlSecret: tenantgate-ledger         # points at the RDS instance from infra/pulumi
+archive:
+  bucket: ""                           # set to the auditBucket output from infra/pulumi
+  region: us-east-1
 serviceMonitor: { enabled: true }
 prometheusRule: { enabled: true }

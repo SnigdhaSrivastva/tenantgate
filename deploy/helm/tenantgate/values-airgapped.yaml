@@ -7,5 +7,12 @@ image:
 existingConfigSecret: tenantgate-config
 auditLog:
   storageClass: encrypted-gp3
+ledger:
+  urlSecret: tenantgate-ledger         # on-site Postgres
+archive:
+  bucket: tg-audit
+  endpoint: https://s3.storage.customer.internal   # on-prem S3-compatible appliance
+  pathStyle: true
+  credentialsSecret: tenantgate-archive-creds
 serviceMonitor: { enabled: true }
 prometheusRule: { enabled: true }

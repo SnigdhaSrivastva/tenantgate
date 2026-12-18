@@ -40,17 +40,21 @@ type Gateway struct {
 	Router  *router.Router
 	Pricing map[string]config.Price
 	Rate    *limits.RateLimiter
-	Budget  *limits.Budget
-	Audit   *audit.Logger
-	Tracer  *trace.Exporter
-	Client  *http.Client // its transport carries the egress guard
-	Log     *slog.Logger
-	Getenv  func(string) string
+	Ledger  limits.Ledger
+	// LedgerFailOpen lets budget-capped tenants through when the ledger is
+	// unreachable. Default false: fail closed so a database outage can never
+	// turn into unbounded spend.
+	LedgerFailOpen bool
+	Audit          *audit.Logger
+	Tracer         *trace.Exporter
+	Client         *http.Client // its transport carries the egress guard
+	Log            *slog.Logger
+	Getenv         func(string) string
 
 	Metrics *metrics.Registry
 	m       struct {
-		requests, tokens, cost, upstreamFail, auditErr metrics.Vec
-		latency, budgetLeft, breakerOpen               metrics.Vec
+		requests, tokens, cost, upstreamFail, auditErr, ledgerErr metrics.Vec
+		latency, budgetLeft, breakerOpen                          metrics.Vec
 	}
 }
 
@@ -72,6 +76,7 @@ func (g *Gateway) Init() {
 	g.m.budgetLeft = r.Gauge("tenantgate_budget_remaining_usd", "Remaining monthly budget per tenant.", "tenant")
 	g.m.breakerOpen = r.Gauge("tenantgate_upstream_breaker_open", "1 if the upstream circuit breaker is open.", "upstream")
 	g.m.auditErr = r.Counter("tenantgate_audit_write_errors_total", "Audit records that failed to persist.")
+	g.m.ledgerErr = r.Counter("tenantgate_ledger_errors_total", "Ledger reads or writes that failed.", "op")
 }
 
 // Handler serves the public API.
@@ -95,6 +100,16 @@ func (g *Gateway) AdminHandler() http.Handler {
 			}
 			g.m.breakerOpen.Set(v, u.Name)
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		for _, t := range g.Tenants.All() {
+			if t.MonthlyBudgetUSD <= 0 {
+				continue
+			}
+			if spent, err := g.Ledger.Spent(ctx, t.ID); err == nil {
+				g.m.budgetLeft.Set(max(0, t.MonthlyBudgetUSD-spent), t.ID)
+			}
+		}
+		cancel()
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		if _, err := g.Metrics.WriteTo(w); err != nil {
 			g.Log.Debug("metrics scrape aborted", "err", err)
@@ -215,7 +230,17 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 		finish(http.StatusTooManyRequests, "rate_limited")
 		return
 	}
-	if g.Budget.Exceeded(t.ID, t.MonthlyBudgetUSD) {
+	over, err := g.Ledger.Exceeded(ctx, t.ID, t.MonthlyBudgetUSD)
+	if err != nil {
+		g.m.ledgerErr.Inc("read")
+		log.Error("ledger unavailable", "err", err, "fail_open", g.LedgerFailOpen)
+		if !g.LedgerFailOpen {
+			apiError(w, http.StatusServiceUnavailable, "ledger_unavailable", "budget ledger temporarily unavailable; retry shortly")
+			finish(http.StatusServiceUnavailable, "ledger_unavailable")
+			return
+		}
+	}
+	if over {
 		apiError(w, http.StatusPaymentRequired, "budget_exceeded", "tenant monthly budget exhausted")
 		finish(http.StatusPaymentRequired, "budget_exceeded")
 		return
@@ -236,13 +261,17 @@ func (g *Gateway) chat(w http.ResponseWriter, r *http.Request) {
 			rec.Upstream = u.Name
 			rec.InputTokens, rec.OutputTokens = usage.PromptTokens, usage.CompletionTokens
 			rec.CostUSD = g.price(req.Model, usage)
-			g.Budget.Add(t.ID, rec.CostUSD)
+			lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			if err := g.Ledger.Record(lctx, limits.Usage{RequestID: reqID, At: time.Now().UTC(), Tenant: t.ID,
+				Model: req.Model, Upstream: u.Name, InputTokens: usage.PromptTokens,
+				OutputTokens: usage.CompletionTokens, CostUSD: rec.CostUSD}); err != nil {
+				g.m.ledgerErr.Inc("write") // queued for retry by the ledger; audit log remains the source of truth
+				log.Warn("ledger write failed", "err", err)
+			}
+			lcancel()
 			g.m.tokens.Add(float64(usage.PromptTokens), t.ID, req.Model, "input")
 			g.m.tokens.Add(float64(usage.CompletionTokens), t.ID, req.Model, "output")
 			g.m.cost.Add(rec.CostUSD, t.ID, req.Model)
-			if t.MonthlyBudgetUSD > 0 {
-				g.m.budgetLeft.Set(max(0, t.MonthlyBudgetUSD-g.Budget.Spent(t.ID)), t.ID)
-			}
 			g.m.latency.Observe(time.Since(start).Seconds(), req.Model, u.Name)
 			outcome := "ok"
 			if status >= 400 {
@@ -384,7 +413,13 @@ func (g *Gateway) usage(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "invalid_api_key", "missing or invalid API key")
 		return
 	}
-	spent := math.Round(g.Budget.Spent(t.ID)*1e6) / 1e6
+	raw, err := g.Ledger.Spent(r.Context(), t.ID)
+	if err != nil {
+		g.m.ledgerErr.Inc("read")
+		apiError(w, http.StatusServiceUnavailable, "ledger_unavailable", "usage temporarily unavailable")
+		return
+	}
+	spent := math.Round(raw*1e6) / 1e6
 	resp := map[string]any{"tenant": t.ID, "month": time.Now().UTC().Format("2006-01"), "spent_usd": spent}
 	if t.MonthlyBudgetUSD > 0 {
 		resp["budget_usd"] = t.MonthlyBudgetUSD
