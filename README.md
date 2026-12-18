@@ -1,5 +1,7 @@
 # tenantgate
 
+[![ci](https://github.com/SnigdhaSrivastva/tenantgate/actions/workflows/ci.yml/badge.svg)](https://github.com/SnigdhaSrivastva/tenantgate/actions/workflows/ci.yml) ![Go](https://img.shields.io/badge/go-stdlib%20only-00ADD8) ![License](https://img.shields.io/badge/license-MIT-blue)
+
 **A multi-tenant LLM gateway built to be deployed where you don't control the environment:** your SaaS cluster, a customer's own cloud account, or an air-gapped sovereign site, from one image and one Helm chart.
 
 Every enterprise AI platform needs a model gateway in front of its model servers (vLLM, LiteLLM, Triton, hosted APIs). Most gateways assume a friendly network and a single operator. tenantgate is built for the harder case:
