@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -65,9 +66,11 @@ type Logger struct {
 // budgets are rebuilt after a restart.
 func Open(path string, replay func(Record)) (*Logger, error) {
 	l := &Logger{prev: genesis}
+	path = filepath.Clean(path)
+	// #nosec G304 -- the audit path is operator configuration (env var), not request input.
 	if f, err := os.Open(path); err == nil {
 		res, err := scan(f, replay)
-		f.Close()
+		_ = f.Close() // read-only handle
 		if err != nil {
 			return nil, fmt.Errorf("audit log %s is corrupt, refusing to append: %w", path, err)
 		}
@@ -75,7 +78,7 @@ func Open(path string, replay func(Record)) (*Logger, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- see above
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +117,7 @@ func (l *Logger) Append(r Record) (Record, error) {
 func (l *Logger) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.w.Flush()
-	return l.f.Close()
+	return errors.Join(l.w.Flush(), l.f.Close())
 }
 
 type Result struct {

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -71,11 +72,11 @@ func main() {
 }
 
 func verify(path string) error {
-	f, err := os.Open(path)
+	f, err := os.Open(filepath.Clean(path)) // #nosec G304 -- operator-supplied CLI argument
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	res, err := audit.Verify(f)
 	if err != nil {
 		return fmt.Errorf("audit chain INVALID after %d good records: %w", res.Records, err)
@@ -126,7 +127,11 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	defer al.Close()
+	defer func() {
+		if err := al.Close(); err != nil {
+			log.Error("closing audit log", "err", err)
+		}
+	}()
 
 	tracer := trace.NewExporter(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), env("OTEL_SERVICE_NAME", "tenantgate"), client)
 	defer tracer.Shutdown()
@@ -173,9 +178,8 @@ func serve() error {
 			log.Info("shutting down", "signal", s.String())
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			api.Shutdown(ctx) // drain in-flight requests before the pod is removed
-			admin.Shutdown(ctx)
-			return nil
+			// Drain in-flight requests before the pod is removed.
+			return errors.Join(api.Shutdown(ctx), admin.Shutdown(ctx))
 		}
 	}
 }

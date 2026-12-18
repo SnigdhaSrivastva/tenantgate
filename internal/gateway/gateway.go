@@ -80,7 +80,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/chat/completions", g.chat)
 	mux.HandleFunc("GET /v1/models", g.models)
 	mux.HandleFunc("GET /v1/usage", g.usage)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return mux
 }
 
@@ -96,7 +96,9 @@ func (g *Gateway) AdminHandler() http.Handler {
 			g.m.breakerOpen.Set(v, u.Name)
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		g.Metrics.WriteTo(w)
+		if _, err := g.Metrics.WriteTo(w); err != nil {
+			g.Log.Debug("metrics scrape aborted", "err", err)
+		}
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		states := map[string]string{}
@@ -124,7 +126,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	if status != 0 {
 		w.WriteHeader(status)
 	}
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // client disconnects are not actionable
 }
 
 func apiError(w http.ResponseWriter, status int, typ, msg string) {
@@ -300,7 +302,7 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, u *router.
 	defer resp.Body.Close()
 	span.Set("http.status_code", resp.StatusCode)
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		err := fmt.Errorf("upstream %s returned %d", u.Name, resp.StatusCode)
 		span.Fail(err)
 		return usageInfo{}, 0, err
@@ -323,7 +325,9 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, u *router.
 		}
 		_ = json.Unmarshal(data, &parsed)
 		w.WriteHeader(resp.StatusCode)
-		w.Write(data)
+		// A write error here means the client hung up; the upstream did its job and
+		// the tokens were consumed, so the request is still billed and audited.
+		_, _ = w.Write(data)
 		return parsed.Usage, resp.StatusCode, nil
 	}
 
@@ -344,8 +348,10 @@ func (g *Gateway) forward(ctx context.Context, w http.ResponseWriter, u *router.
 				usage = *chunk.Usage
 			}
 		}
-		w.Write(line)
-		w.Write([]byte("\n"))
+		out := make([]byte, 0, len(line)+1)
+		if _, err := w.Write(append(append(out, line...), '\n')); err != nil {
+			return usage, resp.StatusCode, nil // client hung up mid-stream: not an upstream fault
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}

@@ -22,8 +22,9 @@ func main() {
 	failRate, _ := strconv.ParseFloat(getenv("MOCK_FAIL_RATE", "0"), 64)
 	addr := getenv("MOCK_LISTEN", ":8000")
 
-	http.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		if rand.Float64() < failRate {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		if rand.Float64() < failRate { // #nosec G404 -- simulated fault injection, not security-sensitive
 			http.Error(w, `{"error":"simulated outage"}`, http.StatusServiceUnavailable)
 			return
 		}
@@ -34,14 +35,17 @@ func main() {
 				Content string `json:"content"`
 			} `json:"messages"`
 		}
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, `{"error":"invalid JSON"}`, http.StatusBadRequest)
+			return
+		}
 		prompt := 0
 		for _, m := range req.Messages {
 			prompt += len(strings.Fields(m.Content)) * 4 / 3
 		}
 		reply := fmt.Sprintf("Hello from %s serving %s.", name, req.Model)
 		usage := map[string]int{"prompt_tokens": prompt + 8, "completion_tokens": 12, "total_tokens": prompt + 20}
-		time.Sleep(time.Duration(20+rand.IntN(60)) * time.Millisecond)
+		time.Sleep(time.Duration(20+rand.IntN(60)) * time.Millisecond) // #nosec G404 -- simulated latency
 
 		if req.Stream {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -59,16 +63,17 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": "chatcmpl-mock", "object": "chat.completion", "model": req.Model,
 			"choices": []any{map[string]any{"index": 0, "finish_reason": "stop",
 				"message": map[string]string{"role": "assistant", "content": reply}}},
 			"usage": usage,
 		})
 	})
-	http.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("mockllm %s listening on %s (fail rate %.2f)", name, addr, failRate)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	log.Fatal(srv.ListenAndServe())
 }
 
 func getenv(k, d string) string {

@@ -191,7 +191,7 @@ func (e *Exporter) Flush() {
 		slog.Warn("otlp export failed", "err", err, "spans", len(spans))
 		return
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		slog.Warn("otlp export rejected", "status", resp.StatusCode, "spans", len(spans))
 	}
