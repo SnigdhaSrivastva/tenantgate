@@ -11,4 +11,7 @@ regexes = [
   '''Bearer \$\{?[A-Za-z0-9_]+''',
   '''ci-only-pw''',
   '''s3cret-pw|minio-demo-secret''',
+  # SigV4 test vectors built from AWS's documented example credentials
+  '''EXAMPLEKEY''',
+  '''Signature=[0-9a-f]{64}''',
 ]
