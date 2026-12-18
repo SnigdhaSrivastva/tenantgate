@@ -84,7 +84,8 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker tag tenantgate:ci "$IMAGE:${{ github.sha }}"
           docker push "$IMAGE:${{ github.sha }}"
-          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.sha }}")
+          DIGEST=$(docker inspect --format='{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE:${{ github.sha }}" | grep "^$IMAGE@")
+          echo "signing $DIGEST"
           curl -sSL -o cosign https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64 && chmod +x cosign
           ./cosign sign --yes "$DIGEST"
           ./cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$DIGEST"
